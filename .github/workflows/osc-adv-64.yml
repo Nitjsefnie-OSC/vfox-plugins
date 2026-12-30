@@ -1,0 +1,46 @@
+name: OSC check of 64
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - run: pip install requests
+      - run: python3 -m unittest discover -s script -v
+      - name: Run the update as the hourly job does, without a push
+        run: |
+          base=$(git rev-parse HEAD)
+          python3 ./script/update_plugin.py ./sources ./plugins > update.log
+          grep -E '::warning::' update.log || echo "no warning"
+          git log --reverse --format='%s' "$base"..HEAD
+          echo "--- without sha256:"; grep -L '"sha256"' plugins/*.json | grep -v index.json || echo none
+          echo "--- changed fields of the files that got only a digest"
+          python3 - "$base" <<'PY'
+          import glob, json, os, subprocess, sys
+          for p in sorted(glob.glob('plugins/*.json')):
+              if p.endswith('index.json'): continue
+              r = subprocess.run(['git', 'show', f'{sys.argv[1]}:{p}'], capture_output=True, text=True)
+              if r.returncode: continue
+              old, new = json.loads(r.stdout), json.load(open(p))
+              if 'sha256' in old: continue
+              print(os.path.basename(p)[:-5].ljust(18), new.get('sha256'), sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k)))
+          PY
+          echo "--- a second run changes nothing"
+          before=$(git rev-parse HEAD)
+          python3 ./script/update_plugin.py ./sources ./plugins > second.log
+          git log --format='%s' "$before"..HEAD
